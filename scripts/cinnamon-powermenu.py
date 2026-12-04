@@ -99,10 +99,10 @@ class PowerMenu(QWidget):
 
         options = [
             ("btn_power", "⏻   Desligar", self.poweroff),
-            ("btn_reboot", "🔄   Reiniciar", self.reboot),
+            ("btn_reboot", "⟳   Reiniciar", self.reboot),
             ("btn_lock", "🔒   Bloquear", self.lock),
             ("btn_suspend", "💤   Suspender", self.suspend),
-            ("btn_logout", "🚪   Encerrar Sessão", self.logout),
+            ("btn_logout", "⎗   Encerrar Sessão", self.logout),
         ]
 
         for obj_name, text, func in options:
