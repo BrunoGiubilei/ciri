@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 import sys
 import subprocess
+import os
 from PyQt6.QtCore import Qt
 from PyQt6.QtGui import QKeySequence, QShortcut
 from PyQt6.QtWidgets import (
@@ -10,6 +11,73 @@ from PyQt6.QtWidgets import (
     QPushButton,
     QLabel,
 )
+
+# Internationalization support
+def load_translations():
+    """Load translations based on system locale."""
+    lang = os.environ.get("LANG") or os.environ.get("LC_ALL") or os.environ.get("LC_MESSAGES") or "pt_BR"
+    lang = lang.split("_")[0].lower()
+
+    translations = {
+        "pt": {
+            "title": "Menu de Energia",
+            "poweroff": "⏻   Desligar",
+            "reboot": "↻   Reiniciar",
+            "lock": "🔒   Bloquear",
+            "suspend": "☾   Suspender",
+            "logout": "↩   Encerrar Sessão",
+        },
+        "en": {
+            "title": "Power Menu",
+            "poweroff": "⏻   Power Off",
+            "reboot": "↻   Restart",
+            "lock": "🔒   Lock",
+            "suspend": "☾   Suspend",
+            "logout": "↩   Log Out",
+        },
+        "es": {
+            "title": "Menú de Energía",
+            "poweroff": "⏻   Apagar",
+            "reboot": "↻   Reiniciar",
+            "lock": "🔒   Bloquear",
+            "suspend": "☾   Suspender",
+            "logout": "↩   Cerrar Sesión",
+        },
+        "fr": {
+            "title": "Menu d'Alimentation",
+            "poweroff": "⏻   Éteindre",
+            "reboot": "↻   Redémarrer",
+            "lock": "🔒   Verrouiller",
+            "suspend": "☾   Mettre en veille",
+            "logout": "↩   Déconnexion",
+        },
+        "de": {
+            "title": "Energiemenü",
+            "poweroff": "⏻   Herunterfahren",
+            "reboot": "↻   Neu starten",
+            "lock": "🔒   Sperren",
+            "suspend": "☾   Ruhezustand",
+            "logout": "↩   Abmelden",
+        },
+        "it": {
+            "title": "Menu di Alimentazione",
+            "poweroff": "⏻   Spegni",
+            "reboot": "↻   Riavvia",
+            "lock": "🔒   Blocca",
+            "suspend": "☾   Sospendi",
+            "logout": "↩   Disconnetti",
+        },
+    }
+
+    if lang in translations:
+        return translations[lang]
+    elif "en" in translations:
+        return translations["en"]
+    else:
+        return translations["pt"]
+
+
+TR = load_translations()
 
 # Paleta Catppuccin Mocha
 C_BASE = "#1e1e2e"
@@ -92,17 +160,17 @@ class PowerMenu(QWidget):
             }}
         """)
 
-        title = QLabel("Menu de Energia", container)
+        title = QLabel(TR["title"], container)
         title.setObjectName("TitleLabel")
         title.setAlignment(Qt.AlignmentFlag.AlignCenter)
         container_layout.addWidget(title)
 
         options = [
-            ("btn_power", "⏻   Desligar", self.poweroff),
-            ("btn_reboot", "⟳   Reiniciar", self.reboot),
-            ("btn_lock", "🔒   Bloquear", self.lock),
-            ("btn_suspend", "💤   Suspender", self.suspend),
-            ("btn_logout", "⎗   Encerrar Sessão", self.logout),
+            ("btn_power", TR["poweroff"], self.poweroff),
+            ("btn_reboot", TR["reboot"], self.reboot),
+            ("btn_lock", TR["lock"], self.lock),
+            ("btn_suspend", TR["suspend"], self.suspend),
+            ("btn_logout", TR["logout"], self.logout),
         ]
 
         for obj_name, text, func in options:
@@ -129,8 +197,9 @@ class PowerMenu(QWidget):
             (screen.height() - size.height()) // 2,
         )
 
-    def focusOutEvent(self, event):
-        self.close()
+    def closeEvent(self, event):
+        QApplication.quit()
+        event.accept()
 
     def poweroff(self):
         subprocess.Popen(["systemctl", "poweroff"])

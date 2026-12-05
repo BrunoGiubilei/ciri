@@ -1,26 +1,26 @@
 #!/usr/bin/env bash
 #
-# sem-titlebar — remove a barra de título de TODAS as janelas (Cinnamon / X11)
+# sem-titlebar — remove the title bar of ALL windows (Cinnamon / X11)
 #
-# Uso:
-#   sem-titlebar.sh --install     copia para ~/.local/bin e ativa a cada login
-#   sem-titlebar.sh --uninstall   remove o autostart e o script
-#   sem-titlebar.sh --restore     devolve a barra às janelas abertas agora
-#   sem-titlebar.sh               roda em primeiro plano (útil para testar)
+# Usage:
+#   sem-titlebar.sh --install     copy to ~/.local/bin and start on every login
+#   sem-titlebar.sh --uninstall   remove the autostart entry and the script
+#   sem-titlebar.sh --restore     give the title bar back to the open windows
+#   sem-titlebar.sh               run in the foreground (useful for testing)
 #
-# Como funciona: observa a lista de janelas do gerenciador (_NET_CLIENT_LIST)
-# e aplica o hint _MOTIF_WM_HINTS em cada janela nova, o mesmo truque do
-# `xprop` do tutorial, só que automático.
+# How it works: it watches the window manager's client list (_NET_CLIENT_LIST)
+# and applies the _MOTIF_WM_HINTS hint to every new window.
 #
-# Dependências: xprop (pacote x11-utils) e flock (util-linux).
+# Dependencies: xprop (package x11-utils) and flock (util-linux).
 
 set -u
 
-HINT_OFF='0x2, 0x0, 0x2, 0x0, 0x0' # sem decoração
-HINT_ON='0x2, 0x0, 0x1, 0x0, 0x0'  # com decoração
+HINT_OFF='0x2, 0x0, 0x2, 0x0, 0x0'   # no decoration
+HINT_ON='0x2, 0x0, 0x1, 0x0, 0x0'    # with decoration
 
-# Classes (WM_CLASS) que devem manter a barra de título. Ex.: ( "Pavucontrol" )
-EXCLUDE_CLASSES=("zen","com.github.johnfactotum.Foliate")
+# Window classes (WM_CLASS) that keep their title bar.
+# Find a window's class with: xprop WM_CLASS  (then click the window)
+EXCLUDE_CLASSES=( "zen" )
 
 BIN_DIR="$HOME/.local/bin"
 BIN_PATH="$BIN_DIR/sem-titlebar"
@@ -35,13 +35,13 @@ apply_hint() {
   xprop -id "$1" -f _MOTIF_WM_HINTS 32c -set _MOTIF_WM_HINTS "$2" 2>/dev/null
 }
 
-# Retorna 0 (= pular a janela) para barras, docks, menus etc. e classes excluídas.
+# Returns 0 (= skip the window) for panels, docks, menus, etc. and excluded classes.
 should_skip() {
   local id=$1 type class c
   type=$(xprop -id "$id" _NET_WM_WINDOW_TYPE 2>/dev/null) || return 0
   case "$type" in
-  *"not found"* | *_NET_WM_WINDOW_TYPE_NORMAL* | *_NET_WM_WINDOW_TYPE_DIALOG*) ;;
-  *) return 0 ;;
+    *"not found"*|*_NET_WM_WINDOW_TYPE_NORMAL*|*_NET_WM_WINDOW_TYPE_DIALOG*) ;;
+    *) return 0 ;;
   esac
   if ((${#EXCLUDE_CLASSES[@]})); then
     class=$(xprop -id "$id" WM_CLASS 2>/dev/null)
@@ -53,28 +53,23 @@ should_skip() {
 }
 
 watch_windows() {
-  # Garante uma única instância
+  # Make sure only one instance runs
   exec 9>"${XDG_RUNTIME_DIR:-/tmp}/sem-titlebar.lock"
-  flock -n 9 || {
-    echo "sem-titlebar já está rodando."
-    exit 0
-  }
+  flock -n 9 || { echo "sem-titlebar is already running."; exit 0; }
 
-  # Espera o servidor X / gerenciador de janelas ficarem prontos
+  # Wait for the X server / window manager to be ready
   until xprop -root _NET_CLIENT_LIST >/dev/null 2>&1; do sleep 1; done
 
   declare -A seen=()
-  # -spy imprime a lista atual na hora (cobre janelas já abertas) e a cada mudança
+  # -spy prints the current list right away (covers windows that are already
+  # open) and again on every change
   xprop -root -spy _NET_CLIENT_LIST | while read -r line; do
     declare -A cur=()
     for id in $(grep -oE '0x[0-9a-f]+' <<<"$line"); do
       cur[$id]=1
       if [[ -z ${seen[$id]:-} ]]; then
-        # pequeno atraso: alguns apps definem os próprios hints logo após abrir
-        (
-          sleep 0.3
-          should_skip "$id" || apply_hint "$id" "$HINT_OFF"
-        ) &
+        # short delay: some apps set their own hints right after opening
+        ( sleep 0.3; should_skip "$id" || apply_hint "$id" "$HINT_OFF" ) &
       fi
     done
     seen=()
@@ -87,11 +82,11 @@ install_self() {
   if [[ $(readlink -f "$0") != "$(readlink -f "$BIN_PATH")" ]]; then
     install -m 755 "$0" "$BIN_PATH"
   fi
-  cat >"$DESKTOP_FILE" <<EOF
+  cat > "$DESKTOP_FILE" <<EOF
 [Desktop Entry]
 Type=Application
-Name=Sem barra de título
-Comment=Remove a barra de título de todas as janelas
+Name=No title bar
+Comment=Remove the title bar of all windows
 Exec=$BIN_PATH
 X-GNOME-Autostart-enabled=true
 NoDisplay=true
@@ -99,7 +94,7 @@ EOF
   if ! pgrep -u "$USER" -f "$BIN_PATH" >/dev/null; then
     setsid nohup "$BIN_PATH" >/dev/null 2>&1 &
   fi
-  echo "Instalado. Já está ativo agora e vai iniciar a cada login."
+  echo "Installed. It is active now and will start on every login."
 }
 
 restore_all() {
@@ -107,23 +102,20 @@ restore_all() {
   for id in $(list_windows); do
     apply_hint "$id" "$HINT_ON"
   done
-  echo "Barra de título restaurada nas janelas abertas."
+  echo "Title bars restored on the open windows."
 }
 
 uninstall_self() {
   pkill -u "$USER" -f "$BIN_PATH" 2>/dev/null
   rm -f "$DESKTOP_FILE" "$BIN_PATH"
   restore_all
-  echo "Removido."
+  echo "Removed."
 }
 
 case "${1:-}" in
---install) install_self ;;
---uninstall) uninstall_self ;;
---restore) restore_all ;;
-"") watch_windows ;;
-*)
-  sed -n '3,12p' "$0"
-  exit 1
-  ;;
+  --install)   install_self ;;
+  --uninstall) uninstall_self ;;
+  --restore)   restore_all ;;
+  "")          watch_windows ;;
+  *)           sed -n '3,12p' "$0"; exit 1 ;;
 esac

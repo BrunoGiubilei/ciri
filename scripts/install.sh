@@ -2,7 +2,7 @@
 #
 # Ciri — Automated installer for niri-style workflow on Cinnamon (Linux Mint, X11)
 #
-# This script applies the complete setup described in Ciri.md:
+# This script applies the complete setup described in README.md:
 #   - Workspace switching with Super + scroll
 #   - Move window with workspace (Ctrl + Super + scroll)
 #   - Super + click drag to move/resize windows
@@ -10,9 +10,11 @@
 #   - Super + V for clipboard history (xfce4-clipman)
 #   - Frameless windows (sem-titlebar watcher)
 #   - Custom Cinnamon theme (cinnamon.css) + Orchis GTK theme
+#   - Catppuccin Mocha power menu (Super + X)
 #
 # Run with: ./install.sh
 # For unattended install: ./install.sh --yes
+# To preview changes without touching the system: ./install.sh --dry-run
 #
 # Requirements: Linux Mint with Cinnamon on X11
 
@@ -27,18 +29,22 @@ NC='\033[0m' # No Color
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 UNATTENDED=false
+DRY_RUN=false
+
+usage() {
+    echo "Usage: $0 [--yes] [--dry-run] [--help]"
+    echo "  --yes, -y      Run without confirmation prompts"
+    echo "  --dry-run, -n  Show what would change without touching the system"
+    echo "  --help, -h     Show this help"
+}
 
 # Parse arguments
 for arg in "$@"; do
     case $arg in
         --yes|-y) UNATTENDED=true ;;
-        --help|-h)
-            echo "Usage: $0 [--yes] [--help]"
-            echo "  --yes, -y    Run without confirmation prompts"
-            echo "  --help, -h   Show this help"
-            exit 0
-            ;;
-        *) echo "Unknown option: $arg"; exit 1 ;;
+        --dry-run|-n) DRY_RUN=true ;;
+        --help|-h) usage; exit 0 ;;
+        *) echo "Unknown option: $arg"; usage; exit 1 ;;
     esac
 done
 
@@ -52,6 +58,34 @@ log_error() { echo -e "${RED}[ERROR]${NC} $*"; }
 CHANGES_MADE=()
 CHECKS_PASSED=()
 
+# Where to keep backups of user files/settings before changing them
+STATE_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/ciri"
+BACKUP_DIR="$STATE_DIR/backup"
+
+# Internationalization
+load_translations() {
+    local lang="${LANG:-${LC_ALL:-${LC_MESSAGES:-}}}"
+    lang="${lang%%_*}"
+    lang="${lang,,}"  # lowercase
+
+    local project_root="$(dirname "$SCRIPT_DIR")"
+    local locale_file="$project_root/locales/${lang}.sh"
+
+    if [[ -f "$locale_file" ]]; then
+        source "$locale_file"
+    elif [[ -f "$project_root/locales/en.sh" ]]; then
+        source "$project_root/locales/en.sh"
+    else
+        # Hardcoded fallback (Portuguese - current behavior)
+        ROFI_DISPLAY_NAME="Aplicativos"
+        ROFI_PLACEHOLDER="pesquisar…"
+        POWERMENU_LOGOUT="Encerrar Sessão"
+    fi
+}
+
+# Load translations early so they're available to all functions
+load_translations
+
 confirm() {
     if [[ "$UNATTENDED" == true ]]; then
         return 0
@@ -59,6 +93,50 @@ confirm() {
     local prompt="${1:-Continue?}"
     read -rp "$prompt [y/N] " reply
     [[ "$reply" =~ ^[Yy]$ ]]
+}
+
+# Copy a file out of the way before modifying it
+backup_file() {
+    local file="$1"
+    [[ -e "$file" ]] || return 0
+    [[ "$DRY_RUN" == true ]] && return 0
+
+    mkdir -p "$BACKUP_DIR"
+    local stamp dest
+    stamp="$(date +%Y%m%d-%H%M%S)"
+    dest="$BACKUP_DIR/$(basename "$file").$stamp.bak"
+    cp -a -- "$file" "$dest"
+    log_info "Backup saved: $dest"
+}
+
+# Dump the current dconf database so gsettings changes can be reverted
+backup_dconf() {
+    command -v dconf >/dev/null 2>&1 || return 0
+    [[ "$DRY_RUN" == true ]] && return 0
+
+    mkdir -p "$BACKUP_DIR"
+    local dest
+    dest="$BACKUP_DIR/dconf.$(date +%Y%m%d-%H%M%S).dump"
+    if dconf dump / > "$dest" 2>/dev/null; then
+        log_info "Backup saved: $dest"
+    else
+        rm -f "$dest"
+        log_warn "Could not back up dconf settings"
+    fi
+}
+
+# Detect the session type. An empty XDG_SESSION_TYPE (common when running
+# through sudo -u) must NOT be treated as Wayland.
+detect_session_type() {
+    if [[ -n "${XDG_SESSION_TYPE:-}" ]]; then
+        printf '%s\n' "$XDG_SESSION_TYPE"
+    elif [[ -n "${WAYLAND_DISPLAY:-}" ]]; then
+        printf 'wayland\n'
+    elif [[ -n "${DISPLAY:-}" ]]; then
+        printf 'x11\n'
+    elif command -v loginctl >/dev/null 2>&1 && [[ -n "${XDG_SESSION_ID:-}" ]]; then
+        loginctl show-session "$XDG_SESSION_ID" -p Type 2>/dev/null | cut -d= -f2
+    fi
 }
 
 # Check if a gsettings value matches expected
@@ -76,40 +154,13 @@ set_gsettings_if_needed() {
         CHECKS_PASSED+=("$description")
         return 0
     fi
+    if [[ "$DRY_RUN" == true ]]; then
+        CHANGES_MADE+=("[dry-run] $description")
+        return 0
+    fi
     gsettings set "$schema" "$key" "$expected"
     CHANGES_MADE+=("$description")
-    return 1
-}
-
-# Check if file exists and has expected content (simplified: just existence for now)
-check_file_exists() {
-    local file="$1" description="$2"
-    if [[ -f "$file" ]]; then
-        CHECKS_PASSED+=("$description")
-        return 0
-    fi
-    return 1
-}
-
-# Check if command exists
-check_command() {
-    local cmd="$1" description="$2"
-    if command -v "$cmd" >/dev/null 2>&1; then
-        CHECKS_PASSED+=("$description")
-        return 0
-    fi
-    return 1
-}
-
-# Check if autostart file exists
-check_autostart() {
-    local name="$1" description="$2"
-    local file="$HOME/.config/autostart/$name.desktop"
-    if [[ -f "$file" ]]; then
-        CHECKS_PASSED+=("$description")
-        return 0
-    fi
-    return 1
+    return 0
 }
 
 check_environment() {
@@ -127,10 +178,33 @@ check_environment() {
         confirm || exit 1
     fi
 
-    # Check X11
-    if [[ "${XDG_SESSION_TYPE:-}" != "x11" ]]; then
+    # Check X11 (an empty XDG_SESSION_TYPE is not Wayland)
+    local session_type
+    session_type="$(detect_session_type)"
+
+    if [[ "$session_type" == "wayland" ]]; then
         log_error "Wayland session detected. This setup requires X11."
         log_error "Log out, select 'Cinnamon (X11)' at the login screen, and log in again."
+        exit 1
+    fi
+
+    if [[ -z "${DISPLAY:-}" ]]; then
+        log_error "No X11 display found: DISPLAY is not set."
+        log_error "Run the installer from a terminal inside the Cinnamon (X11) session."
+        log_error "When using 'sudo -u', pass DISPLAY, XAUTHORITY and DBUS_SESSION_BUS_ADDRESS."
+        exit 1
+    fi
+
+    if [[ "$session_type" != "x11" ]]; then
+        log_warn "Could not detect the session type; DISPLAY is set, assuming X11."
+    fi
+
+    # gsettings needs a working DBus session (missing DBUS/XDG_RUNTIME_DIR under sudo)
+    if ! command -v gsettings >/dev/null 2>&1 || \
+       ! gsettings get org.cinnamon.desktop.interface gtk-theme >/dev/null 2>&1; then
+        log_error "Cannot reach the Cinnamon settings daemon (gsettings failed)."
+        log_error "DBUS_SESSION_BUS_ADDRESS/XDG_RUNTIME_DIR are probably missing."
+        log_error "Run the installer from a terminal inside the graphical session."
         exit 1
     fi
 
@@ -151,6 +225,7 @@ install_packages() {
         libglib2.0-dev-bin
         libxml2-utils
         python3-pyqt6
+        rofi
     )
 
     local to_install=()
@@ -162,12 +237,67 @@ install_packages() {
         fi
     done
 
-    if [[ ${#to_install[@]} -gt 0 ]]; then
+    if [[ ${#to_install[@]} -eq 0 ]]; then
+        log_ok "All required packages already installed"
+    elif [[ "$DRY_RUN" == true ]]; then
+        log_warn "Would install: ${to_install[*]}"
+        CHANGES_MADE+=("[dry-run] Install packages: ${to_install[*]}")
+    else
         sudo apt update
         sudo apt install -y "${to_install[@]}"
         CHANGES_MADE+=("Installed packages: ${to_install[*]}")
+    fi
+}
+
+configure_rofi() {
+    log_info "Checking Rofi configuration..."
+
+    local rofi_dir="${XDG_CONFIG_HOME:-$HOME/.config}/rofi"
+    local config_file="$rofi_dir/config.rasi"
+
+    local expected_config
+    expected_config=$(cat <<EOF
+@theme "catppuccin-default"
+
+window {
+    width: 400px;
+    height: 400px;
+    border-radius: 20px;
+}
+
+inputbar {
+    border-radius: 20px;
+}
+
+element {
+    border-radius: 20px;
+    padding: 8px 12px;
+}
+
+configuration {
+    show-icons: true;
+    icon-theme: "Papirus-Dark";
+    drun {
+        display-name: "${ROFI_DISPLAY_NAME}";
+        display-format: "{icon} {name}";
+    }
+}
+
+entry {
+    placeholder: "${ROFI_PLACEHOLDER}";
+}
+EOF
+)
+
+    if [[ -f "$config_file" ]] && diff -u <(echo "$expected_config") "$config_file" >/dev/null 2>&1; then
+        CHECKS_PASSED+=("Rofi configuration matches expected")
+    elif [[ "$DRY_RUN" == true ]]; then
+        CHANGES_MADE+=("[dry-run] Update Rofi configuration ($config_file)")
     else
-        log_ok "All required packages already installed"
+        mkdir -p "$rofi_dir"
+        backup_file "$config_file"
+        echo "$expected_config" > "$config_file"
+        CHANGES_MADE+=("Updated Rofi configuration")
     fi
 }
 
@@ -175,14 +305,8 @@ create_window_move_script() {
     log_info "Checking window move script..."
 
     local script_path="$HOME/.local/bin/move-window-workspace.sh"
-    mkdir -p "$HOME/.local/bin"
-
-    if [[ -f "$script_path" && -x "$script_path" ]]; then
-        CHECKS_PASSED+=("Window move script exists and is executable")
-        return 0
-    fi
-
-    cat > "$script_path" <<'EOF'
+    local expected_script
+    expected_script=$(cat <<'EOF'
 #!/usr/bin/env bash
 # Usage: move-window-workspace.sh 1   (next workspace)
 #        move-window-workspace.sh -1  (previous workspace)
@@ -198,7 +322,21 @@ xdotool set_desktop "$new"
 sleep 0.05
 xdotool windowactivate "$w"
 EOF
+)
 
+    if [[ -f "$script_path" && -x "$script_path" ]] && \
+       diff -u <(echo "$expected_script") "$script_path" >/dev/null 2>&1; then
+        CHECKS_PASSED+=("Window move script up to date")
+        return 0
+    fi
+
+    if [[ "$DRY_RUN" == true ]]; then
+        CHANGES_MADE+=("[dry-run] Create/update window move script: $script_path")
+        return 0
+    fi
+
+    mkdir -p "$HOME/.local/bin"
+    echo "$expected_script" > "$script_path"
     chmod +x "$script_path"
     CHANGES_MADE+=("Created window move script: $script_path")
 }
@@ -227,17 +365,27 @@ configure_xbindkeys() {
 "xfce4-clipman-history"
   Mod4 + v
 
-# Super + X: open Catppuccin Mocha Power Menu
-"$HOME/.local/bin/cinnamon-powermenu"
-  Mod4 + x
+# Super + D: open rofi application launcher
+"rofi -show drun"
+  Mod4 + d
+
+# Super + X is handled by Cinnamon's own custom keybinding (see install_powermenu)
 EOF
 )
 
-    if [[ -f "$xbindkeysrc" ]] && diff -u <(echo "$expected_content") "$xbindkeysrc" >/dev/null 2>&1; then
+    if [[ -f "$xbindkeysrc" ]] && \
+       diff -u <(echo "$expected_content") "$xbindkeysrc" >/dev/null 2>&1; then
         CHECKS_PASSED+=("xbindkeys configuration matches expected")
+    elif [[ "$DRY_RUN" == true ]]; then
+        CHANGES_MADE+=("[dry-run] Update xbindkeys configuration ($xbindkeysrc)")
     else
+        backup_file "$xbindkeysrc"
         echo "$expected_content" > "$xbindkeysrc"
         CHANGES_MADE+=("Updated xbindkeys configuration")
+    fi
+
+    if [[ "$DRY_RUN" == true ]]; then
+        return 0
     fi
 
     # Reload xbindkeys if running
@@ -266,11 +414,13 @@ NoDisplay=true
 EOF
 )
 
-    mkdir -p "$HOME/.config/autostart"
-
-    if [[ -f "$autostart_file" ]] && diff -u <(echo "$expected_content") "$autostart_file" >/dev/null 2>&1; then
+    if [[ -f "$autostart_file" ]] && \
+       diff -u <(echo "$expected_content") "$autostart_file" >/dev/null 2>&1; then
         CHECKS_PASSED+=("xbindkeys autostart configured")
+    elif [[ "$DRY_RUN" == true ]]; then
+        CHANGES_MADE+=("[dry-run] Create/update xbindkeys autostart")
     else
+        mkdir -p "$HOME/.config/autostart"
         echo "$expected_content" > "$autostart_file"
         CHANGES_MADE+=("Created/updated xbindkeys autostart")
     fi
@@ -301,13 +451,20 @@ configure_cinnamon_shortcuts() {
 configure_clipman() {
     log_info "Checking xfce4-clipman configuration..."
 
-    # Start clipman daemon if not running (the panel applet also starts it on login)
-    if ! pgrep -x xfce4-clipman >/dev/null; then
+    # Start clipman daemon if not running
+    if pgrep -x xfce4-clipman >/dev/null; then
+        CHECKS_PASSED+=("Clipman daemon running")
+    elif [[ "$DRY_RUN" == true ]]; then
+        CHANGES_MADE+=("[dry-run] Start clipman daemon")
+    else
         xfce4-clipman &
         sleep 1
         CHANGES_MADE+=("Started clipman daemon")
-    else
-        CHECKS_PASSED+=("Clipman daemon running")
+    fi
+
+    if ! command -v xfconf-query >/dev/null 2>&1; then
+        log_warn "xfconf-query not found (xfce4-clipman not installed yet); skipping settings"
+        return 0
     fi
 
     # Check and set paste-on-activate
@@ -315,10 +472,13 @@ configure_clipman() {
     paste_val=$(xfconf-query -c xfce4-panel -p /plugins/clipman/tweaks/paste-on-activate 2>/dev/null || echo "")
     if [[ "$paste_val" == "1" ]]; then
         CHECKS_PASSED+=("Clipman paste-on-activate enabled")
-    else
-        xfconf-query -c xfce4-panel -p /plugins/clipman/tweaks/paste-on-activate -n -t uint -s 1 2>/dev/null || \
-        xfconf-query -c xfce4-panel -p /plugins/clipman/tweaks/paste-on-activate -s 1
+    elif [[ "$DRY_RUN" == true ]]; then
+        CHANGES_MADE+=("[dry-run] Enable clipman paste-on-activate")
+    elif xfconf-query -c xfce4-panel -p /plugins/clipman/tweaks/paste-on-activate -n -t uint -s 1 2>/dev/null || \
+         xfconf-query -c xfce4-panel -p /plugins/clipman/tweaks/paste-on-activate -s 1 2>/dev/null; then
         CHANGES_MADE+=("Enabled clipman paste-on-activate")
+    else
+        log_warn "Could not enable clipman paste-on-activate (set it in xfce4-clipman-settings)"
     fi
 
     # Check and set history size
@@ -326,163 +486,73 @@ configure_clipman() {
     history_val=$(xfconf-query -c xfce4-panel -p /plugins/clipman/settings/max-texts-in-history 2>/dev/null || echo "")
     if [[ "$history_val" == "100" ]]; then
         CHECKS_PASSED+=("Clipman history size = 100")
-    else
-        xfconf-query -c xfce4-panel -p /plugins/clipman/settings/max-texts-in-history -n -t uint -s 100 2>/dev/null || \
-        xfconf-query -c xfce4-panel -p /plugins/clipman/settings/max-texts-in-history -s 100
+    elif [[ "$DRY_RUN" == true ]]; then
+        CHANGES_MADE+=("[dry-run] Set clipman history size to 100")
+    elif xfconf-query -c xfce4-panel -p /plugins/clipman/settings/max-texts-in-history -n -t uint -s 100 2>/dev/null || \
+         xfconf-query -c xfce4-panel -p /plugins/clipman/settings/max-texts-in-history -s 100 2>/dev/null; then
         CHANGES_MADE+=("Set clipman history size to 100")
+    else
+        log_warn "Could not set clipman history size (set it in xfce4-clipman-settings)"
     fi
 
-    # Remove any old autostart file (the panel applet handles autostart)
-    if [[ -f "$HOME/.config/autostart/xfce4-clipman.desktop" ]]; then
-        rm -f "$HOME/.config/autostart/xfce4-clipman.desktop"
-        CHANGES_MADE+=("Removed obsolete clipman autostart (panel applet handles it)")
+    # Autostart: the packaged entry has Hidden=true on Cinnamon, so clipman does
+    # not start on login unless there is an override or our own entry.
+    local autostart_file="$HOME/.config/autostart/xfce4-clipman.desktop"
+    local plugin_override="$HOME/.config/autostart/xfce4-clipman-plugin-autostart.desktop"
+
+    if [[ -f "$plugin_override" ]] && ! grep -qE '^Hidden=true' "$plugin_override"; then
+        CHECKS_PASSED+=("Clipman autostart configured (system override)")
+        return 0
+    fi
+
+    local expected_autostart
+    expected_autostart=$(cat <<EOF
+[Desktop Entry]
+Type=Application
+Name=Clipman
+Comment=Clipboard manager
+Exec=xfce4-clipman
+X-GNOME-Autostart-enabled=true
+NoDisplay=true
+EOF
+)
+
+    if [[ -f "$autostart_file" ]] && \
+       diff -u <(echo "$expected_autostart") "$autostart_file" >/dev/null 2>&1; then
+        CHECKS_PASSED+=("Clipman autostart configured")
+    elif [[ "$DRY_RUN" == true ]]; then
+        CHANGES_MADE+=("[dry-run] Create Clipman autostart entry")
     else
-        CHECKS_PASSED+=("No obsolete clipman autostart file")
+        mkdir -p "$HOME/.config/autostart"
+        echo "$expected_autostart" > "$autostart_file"
+        CHANGES_MADE+=("Created Clipman autostart entry")
     fi
 }
 
 install_sem_titlebar() {
     log_info "Checking sem-titlebar (frameless windows watcher)..."
 
+    local src_script="$SCRIPT_DIR/sem-titlebar.sh"
     local bin_path="$HOME/.local/bin/sem-titlebar"
     local autostart_file="${XDG_CONFIG_HOME:-$HOME/.config}/autostart/sem-titlebar.desktop"
-    local expected_script
-    expected_script=$(cat <<'SCRIPTEOF'
-#!/usr/bin/env bash
-#
-# sem-titlebar — remove the title bar of ALL windows (Cinnamon / X11)
-#
-# Usage:
-#   sem-titlebar --install     copy to ~/.local/bin and start on every login
-#   sem-titlebar --uninstall   remove the autostart entry and the script
-#   sem-titlebar --restore     give the title bar back to the open windows
-#   sem-titlebar               run in the foreground (useful for testing)
-#
-# How it works: it watches the window manager's client list (_NET_CLIENT_LIST)
-# and applies the _MOTIF_WM_HINTS hint to every new window.
-#
-# Dependencies: xprop (package x11-utils) and flock (util-linux).
 
-set -u
-
-HINT_OFF='0x2, 0x0, 0x2, 0x0, 0x0'   # no decoration
-HINT_ON='0x2, 0x0, 0x1, 0x0, 0x0'    # with decoration
-
-# Window classes (WM_CLASS) that keep their title bar. Example: ( "zen" )
-EXCLUDE_CLASSES=( "zen" "com.github.johnfactotum.Foliate" )
-
-BIN_DIR="$HOME/.local/bin"
-BIN_PATH="$BIN_DIR/sem-titlebar"
-AUTOSTART_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/autostart"
-DESKTOP_FILE="$AUTOSTART_DIR/sem-titlebar.desktop"
-
-list_windows() {
-  xprop -root _NET_CLIENT_LIST 2>/dev/null | grep -oE '0x[0-9a-f]+'
-}
-
-apply_hint() {
-  xprop -id "$1" -f _MOTIF_WM_HINTS 32c -set _MOTIF_WM_HINTS "$2" 2>/dev/null
-}
-
-# Returns 0 (= skip the window) for panels, docks, menus, etc. and excluded classes.
-should_skip() {
-  local id=$1 type class c
-  type=$(xprop -id "$id" _NET_WM_WINDOW_TYPE 2>/dev/null) || return 0
-  case "$type" in
-    *"not found"*|*_NET_WM_WINDOW_TYPE_NORMAL*|*_NET_WM_WINDOW_TYPE_DIALOG*) ;;
-    *) return 0 ;;
-  esac
-  if ((${#EXCLUDE_CLASSES[@]})); then
-    class=$(xprop -id "$id" WM_CLASS 2>/dev/null)
-    for c in "${EXCLUDE_CLASSES[@]}"; do
-      [[ $class == *"\"$c\""* ]] && return 0
-    done
-  fi
-  return 1
-}
-
-watch_windows() {
-  # Make sure only one instance runs
-  exec 9>"${XDG_RUNTIME_DIR:-/tmp}/sem-titlebar.lock"
-  flock -n 9 || { echo "sem-titlebar is already running."; exit 0; }
-
-  # Wait for the X server / window manager to be ready
-  until xprop -root _NET_CLIENT_LIST >/dev/null 2>&1; do sleep 1; done
-
-  declare -A seen=()
-  # -spy prints the current list right away (covers windows that are already
-  # open) and again on every change
-  xprop -root -spy _NET_CLIENT_LIST | while read -r line; do
-    declare -A cur=()
-    for id in $(grep -oE '0x[0-9a-f]+' <<<"$line"); do
-      cur[$id]=1
-      if [[ -z ${seen[$id]:-} ]]; then
-        # short delay: some apps set their own hints right after opening
-        ( sleep 0.3; should_skip "$id" || apply_hint "$id" "$HINT_OFF" ) &
-      fi
-    done
-    seen=()
-    for id in "${!cur[@]}"; do seen[$id]=1; done
-  done
-}
-
-install_self() {
-  mkdir -p "$BIN_DIR" "$AUTOSTART_DIR"
-  if [[ $(readlink -f "$0") != "$(readlink -f "$BIN_PATH")" ]]; then
-    install -m 755 "$0" "$BIN_PATH"
-  fi
-  cat > "$DESKTOP_FILE" <<EODESK
-[Desktop Entry]
-Type=Application
-Name=No title bar
-Comment=Remove the title bar of all windows
-Exec=$BIN_PATH
-X-GNOME-Autostart-enabled=true
-NoDisplay=true
-EODESK
-  if ! pgrep -u "$USER" -f "$BIN_PATH" >/dev/null; then
-    setsid nohup "$BIN_PATH" >/dev/null 2>&1 &
-  fi
-  echo "Installed. It is active now and will start on every login."
-}
-
-restore_all() {
-  local id
-  for id in $(list_windows); do
-    apply_hint "$id" "$HINT_ON"
-  done
-  echo "Title bars restored on the open windows."
-}
-
-uninstall_self() {
-  pkill -u "$USER" -f "$BIN_PATH" 2>/dev/null
-  rm -f "$DESKTOP_FILE" "$BIN_PATH"
-  restore_all
-  echo "Removed."
-}
-
-case "${1:-}" in
-  --install)   install_self ;;
-  --uninstall) uninstall_self ;;
-  --restore)   restore_all ;;
-  "")          watch_windows ;;
-  *)           sed -n '3,12p' "$0"; exit 1 ;;
-esac
-SCRIPTEOF
-)
-
-    mkdir -p "$HOME/.local/bin"
-    mkdir -p "${XDG_CONFIG_HOME:-$HOME/.config}/autostart"
+    if [[ ! -f "$src_script" ]]; then
+        log_error "sem-titlebar source not found at $src_script"
+        return 1
+    fi
 
     local script_changed=false
     local autostart_changed=false
 
     # Check script
-    if [[ -f "$bin_path" && -x "$bin_path" ]] && diff -u <(echo "$expected_script") "$bin_path" >/dev/null 2>&1; then
+    if [[ -f "$bin_path" ]] && diff -q "$src_script" "$bin_path" >/dev/null 2>&1; then
         CHECKS_PASSED+=("sem-titlebar script up to date")
+    elif [[ "$DRY_RUN" == true ]]; then
+        CHANGES_MADE+=("[dry-run] Update sem-titlebar script")
+        script_changed=true
     else
-        echo "$expected_script" > "$bin_path"
-        chmod +x "$bin_path"
+        mkdir -p "$HOME/.local/bin"
+        install -m 755 "$src_script" "$bin_path"
         script_changed=true
         CHANGES_MADE+=("Updated sem-titlebar script")
     fi
@@ -499,16 +569,29 @@ X-GNOME-Autostart-enabled=true
 NoDisplay=true
 EOF
 )
-    if [[ -f "$autostart_file" ]] && diff -u <(echo "$expected_autostart") "$autostart_file" >/dev/null 2>&1; then
+    if [[ -f "$autostart_file" ]] && \
+       diff -u <(echo "$expected_autostart") "$autostart_file" >/dev/null 2>&1; then
         CHECKS_PASSED+=("sem-titlebar autostart configured")
+    elif [[ "$DRY_RUN" == true ]]; then
+        CHANGES_MADE+=("[dry-run] Update sem-titlebar autostart")
+        autostart_changed=true
     else
+        mkdir -p "${XDG_CONFIG_HOME:-$HOME/.config}/autostart"
         echo "$expected_autostart" > "$autostart_file"
         autostart_changed=true
         CHANGES_MADE+=("Updated sem-titlebar autostart")
     fi
 
-    # Run --install if anything changed or if not running
-    if [[ "$script_changed" == true || "$autostart_changed" == true ]] || ! pgrep -u "$USER" -f "$bin_path" >/dev/null; then
+    # Start it if anything changed or if it is not running
+    if [[ "$DRY_RUN" == true ]]; then
+        if [[ "$script_changed" == true || "$autostart_changed" == true ]] || \
+           ! pgrep -u "$USER" -f "$bin_path" >/dev/null; then
+            CHANGES_MADE+=("[dry-run] Start/restart sem-titlebar daemon")
+        else
+            CHECKS_PASSED+=("sem-titlebar daemon running")
+        fi
+    elif [[ "$script_changed" == true || "$autostart_changed" == true ]] || \
+         ! pgrep -u "$USER" -f "$bin_path" >/dev/null; then
         "$bin_path" --install
         if [[ "$script_changed" == false && "$autostart_changed" == false ]]; then
             CHANGES_MADE+=("Restarted sem-titlebar daemon")
@@ -522,42 +605,77 @@ install_orchis_theme() {
     log_info "Checking Orchis GTK theme..."
 
     local theme_dir="$HOME/.local/share/themes/Orchis-Purple-Dark"
-    local gtk_theme_current
-    gtk_theme_current=$(gsettings get org.cinnamon.desktop.interface gtk-theme 2>/dev/null | tr -d "'")
-    local cinnamon_theme_current
-    cinnamon_theme_current=$(gsettings get org.cinnamon.theme name 2>/dev/null | tr -d "'")
 
-    if [[ -d "$theme_dir" && "$gtk_theme_current" == "Orchis-Purple-Dark" && "$cinnamon_theme_current" == "Orchis-Purple-Dark" ]]; then
-        CHECKS_PASSED+=("Orchis-Purple-Dark theme installed and applied")
+    if [[ ! -d "$theme_dir" ]]; then
+        if [[ "$DRY_RUN" == true ]]; then
+            CHANGES_MADE+=("[dry-run] Install Orchis-Purple-Dark GTK/Cinnamon theme")
+        else
+            log_info "Installing Orchis GTK theme (Orchis-Purple-Dark)..."
+            local tmp_dir
+            tmp_dir="$(mktemp -d "${TMPDIR:-/tmp}/ciri-orchis.XXXXXX")"
+
+            if ! git clone --depth=1 https://github.com/vinceliuice/Orchis-theme.git \
+                 "$tmp_dir/theme" >/dev/null 2>&1; then
+                rm -rf "$tmp_dir"
+                log_warn "Could not clone Orchis-theme (offline?). Skipping the GTK theme."
+                return 0
+            fi
+
+            if ! "$tmp_dir/theme/install.sh" -d "$HOME/.local/share/themes" -t purple -c dark; then
+                rm -rf "$tmp_dir"
+                log_warn "Orchis theme installation failed. Skipping the GTK theme."
+                return 0
+            fi
+
+            rm -rf "$tmp_dir"
+            CHANGES_MADE+=("Installed Orchis-Purple-Dark theme")
+        fi
+    else
+        CHECKS_PASSED+=("Orchis-Purple-Dark theme files present")
+    fi
+
+    if [[ "$DRY_RUN" == true && ! -d "$theme_dir" ]]; then
+        CHANGES_MADE+=("[dry-run] Apply Orchis-Purple-Dark GTK/Cinnamon theme")
         return 0
     fi
 
-    log_info "Installing/updating Orchis GTK theme..."
-    git clone --depth=1 https://github.com/vinceliuice/Orchis-theme.git /tmp/Orchis-theme
-    cd /tmp/Orchis-theme
-    ./install.sh -d "$HOME/.local/share/themes" --theme all --color purple --tweaks "darker"
-    cd -
-    rm -rf /tmp/Orchis-theme
+    set_gsettings_if_needed \
+        org.cinnamon.desktop.interface \
+        gtk-theme \
+        "'Orchis-Purple-Dark'" \
+        "Applied Orchis-Purple-Dark GTK theme"
 
-    # Apply the theme via gsettings
-    gsettings set org.cinnamon.desktop.interface gtk-theme "Orchis-Purple-Dark"
-    gsettings set org.cinnamon.theme name "Orchis-Purple-Dark"
-
-    CHANGES_MADE+=("Installed/updated Orchis-Purple-Dark theme")
+    set_gsettings_if_needed \
+        org.cinnamon.theme \
+        name \
+        "'Orchis-Purple-Dark'" \
+        "Applied Orchis-Purple-Dark Cinnamon theme"
 }
 
 apply_cinnamon_css() {
     log_info "Checking custom Cinnamon theme (cinnamon.css)..."
 
-    local theme_dir="$HOME/.local/share/themes/Orchis-Purple-Dark/cinnamon"
+    local theme_root="$HOME/.local/share/themes/Orchis-Purple-Dark"
+    local theme_dir="$theme_root/cinnamon"
     local target_css="$theme_dir/cinnamon.css"
     local source_css="$SCRIPT_DIR/cinnamon.css"
 
-    mkdir -p "$theme_dir"
+    if [[ ! -f "$source_css" ]]; then
+        log_error "cinnamon.css not found at $source_css"
+        return 1
+    fi
 
-    if [[ -f "$target_css" ]] && diff -u "$source_css" "$target_css" >/dev/null 2>&1; then
+    if [[ ! -d "$theme_root" ]]; then
+        log_warn "Orchis-Purple-Dark is not installed; skipping the Cinnamon shell CSS."
+        return 0
+    fi
+
+    if [[ -f "$target_css" ]] && diff -q "$source_css" "$target_css" >/dev/null 2>&1; then
         CHECKS_PASSED+=("Custom cinnamon.css up to date")
+    elif [[ "$DRY_RUN" == true ]]; then
+        CHANGES_MADE+=("[dry-run] Update custom cinnamon.css")
     else
+        mkdir -p "$theme_dir"
         cp "$source_css" "$target_css"
         CHANGES_MADE+=("Updated custom cinnamon.css")
         log_warn "Cinnamon theme changed — restart Cinnamon (Alt+F2, type 'r', Enter) to apply"
@@ -570,42 +688,95 @@ install_powermenu() {
     local src_script="$SCRIPT_DIR/cinnamon-powermenu.py"
     local bin_path="$HOME/.local/bin/cinnamon-powermenu"
 
-    mkdir -p "$HOME/.local/bin"
-
     if [[ ! -f "$src_script" ]]; then
         log_error "Power menu source script not found at $src_script"
         return 1
     fi
 
-    cp "$src_script" "$bin_path"
-    chmod +x "$bin_path"
+    if [[ -f "$bin_path" ]] && diff -q "$src_script" "$bin_path" >/dev/null 2>&1; then
+        CHECKS_PASSED+=("Power menu script up to date")
+    elif [[ "$DRY_RUN" == true ]]; then
+        CHANGES_MADE+=("[dry-run] Install power menu script: $bin_path")
+    else
+        mkdir -p "$HOME/.local/bin"
+        install -m 755 "$src_script" "$bin_path"
+        CHANGES_MADE+=("Installed power menu script: $bin_path")
+    fi
 
-    python3 -c "
-import subprocess, ast
+    local result
+    if ! result=$(CIRI_DRY_RUN="$DRY_RUN" python3 - <<'PY'
+import ast
+import os
+import subprocess
 
-current = subprocess.check_output(['gsettings', 'get', 'org.cinnamon.desktop.keybindings', 'custom-list']).decode('utf-8').strip()
-lst = ast.literal_eval(current.replace('@as', ''))
+SCHEMA = "org.cinnamon.desktop.keybindings"
+DRY = os.environ.get("CIRI_DRY_RUN") == "true"
+COMMAND = os.path.join(os.environ["HOME"], ".local", "bin", "cinnamon-powermenu")
 
-target_item = None
+
+def gget(schema, key):
+    return subprocess.check_output(["gsettings", "get", schema, key]).decode().strip()
+
+
+def gset(schema, key, value):
+    if not DRY:
+        subprocess.run(["gsettings", "set", schema, key, value], check=True)
+
+
+def same(schema, key, expected):
+    return gget(schema, key) == expected
+
+
+changed = False
+
+raw = gget(SCHEMA, "custom-list").replace("@as", "").strip()
+lst = ast.literal_eval(raw)
+
+target = None
 for item in lst:
-    base_path = f'/org/cinnamon/desktop/keybindings/custom-list/{item}/'
-    name = subprocess.check_output(['gsettings', 'get', f'org.cinnamon.desktop.keybindings.custom-keybinding:{base_path}', 'name']).decode('utf-8').strip()
-    if 'Power Menu' in name:
-        target_item = item
+    base = f"/org/cinnamon/desktop/keybindings/custom-list/{item}/"
+    name = gget(f"org.cinnamon.desktop.keybindings.custom-keybinding:{base}", "name")
+    if "Power Menu" in name:
+        target = item
         break
 
-if not target_item:
-    new_idx = len(lst)
-    target_item = f'custom{new_idx}'
-    lst.append(target_item)
-    subprocess.run(['gsettings', 'set', 'org.cinnamon.desktop.keybindings', 'custom-list', str(lst).replace(\"'\", '\"')])
+if target is None:
+    target = f"custom{len(lst)}"
+    lst.append(target)
+    gset(SCHEMA, "custom-list", str(lst))
+    changed = True
 
-base_path = f'/org/cinnamon/desktop/keybindings/custom-list/{target_item}/'
-subprocess.run(['gsettings', 'set', f'org.cinnamon.desktop.keybindings.custom-keybinding:{base_path}', 'name', 'Catppuccin Power Menu'])
-subprocess.run(['gsettings', 'set', f'org.cinnamon.desktop.keybindings.custom-keybinding:{base_path}', 'command', '$HOME/.local/bin/cinnamon-powermenu'])
-subprocess.run(['gsettings', 'set', f'org.cinnamon.desktop.keybindings.custom-keybinding:{base_path}', 'binding', \"['<Super>x']\"])
-"
-    CHANGES_MADE+=("Installed Cinnamon Power Menu and bound to Super+x")
+base = f"/org/cinnamon/desktop/keybindings/custom-list/{target}/"
+schema = f"org.cinnamon.desktop.keybindings.custom-keybinding:{base}"
+
+if not same(schema, "name", "'Catppuccin Power Menu'"):
+    gset(schema, "name", "Catppuccin Power Menu")
+    changed = True
+
+if not same(schema, "command", f"'{COMMAND}'"):
+    gset(schema, "command", COMMAND)
+    changed = True
+
+if not same(schema, "binding", "['<Super>x']"):
+    gset(schema, "binding", "['<Super>x']")
+    changed = True
+
+print("changed" if changed else "unchanged")
+PY
+    ); then
+        log_error "Failed to configure the power menu keybinding"
+        return 1
+    fi
+
+    if [[ "$result" == "changed" ]]; then
+        if [[ "$DRY_RUN" == true ]]; then
+            CHANGES_MADE+=("[dry-run] Configure power menu keybinding (Super+X)")
+        else
+            CHANGES_MADE+=("Configured Cinnamon Power Menu keybinding (Super+X)")
+        fi
+    else
+        CHECKS_PASSED+=("Power menu keybinding configured")
+    fi
 }
 
 print_summary() {
@@ -614,6 +785,11 @@ print_summary() {
     echo -e "${GREEN}  Ciri installation complete!${NC}"
     echo -e "${GREEN}========================================${NC}"
     echo
+
+    if [[ "$DRY_RUN" == true ]]; then
+        echo -e "${YELLOW}DRY-RUN: nothing was changed on this system.${NC}"
+        echo
+    fi
 
     if [[ ${#CHANGES_MADE[@]} -eq 0 ]]; then
         echo -e "${GREEN}✓ System already fully configured — no changes needed${NC}"
@@ -644,11 +820,18 @@ print_summary() {
     echo "  • Super + right-drag       → Resize window"
     echo "  • Super + Q                → Close window"
     echo "  • Super + V                → Clipboard history (xfce4-clipman)"
+    echo "  • Super + D                → Application launcher (Rofi)"
     echo "  • Super + X                → Catppuccin Mocha Power Menu"
     echo "  • Frameless windows        → sem-titlebar watcher (autostart enabled)"
     echo "  • Orchis GTK theme         → Purple-Dark variant installed"
     echo "  • Custom Cinnamon CSS      → Applied to Orchis-Purple-Dark (includes panel Material Design tweaks)"
     echo
+
+    if [[ "$DRY_RUN" != true ]]; then
+        echo "Backups of touched files/settings (if any): $BACKUP_DIR"
+        echo
+    fi
+
     echo "Next steps (manual):"
     echo "  1. Change the Menu shortcut from Super to Super+Space:"
     echo "     Right-click menu → Configure → General → Keyboard shortcut → Super+Space"
@@ -675,6 +858,9 @@ main() {
     echo "               |_|   |_|    |___/ "
     echo -e "${NC}"
     echo "Ciri — niri-style workflow for Cinnamon (Linux Mint, X11)"
+    if [[ "$DRY_RUN" == true ]]; then
+        echo -e "${YELLOW}(dry-run mode: no changes will be applied)${NC}"
+    fi
     echo
 
     check_environment
@@ -684,7 +870,10 @@ main() {
         exit 0
     fi
 
+    backup_dconf
+
     install_packages
+    configure_rofi
     create_window_move_script
     configure_xbindkeys
     setup_xbindkeys_autostart
@@ -698,4 +887,7 @@ main() {
     print_summary
 }
 
-main "$@"
+# Allow sourcing the file for tests without running the installer
+if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
+    main "$@"
+fi

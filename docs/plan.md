@@ -3,7 +3,8 @@
 Last updated: 2026-12-03
 Status: **complete — all live setup applied and validated after logout/login**
 
-Project doc: `Ciri.md` (English, single-file guide)
+Project doc: `README.md` (English, single-file guide)
+Installer: `scripts/install.sh` (idempotent, `--dry-run` and `--yes` modes)
 Environment: Linux Mint 22.3, Cinnamon, X11
 
 ## 1. Decisions
@@ -93,6 +94,9 @@ Added after the keyboard and clipboard work, and applied to this session.
 - [ ] Optionally add screenshots or a short demo to the guide.
 - [x] Confirm `sem-titlebar` starts on a real logout/login (autostart file installed by `--install`).
 - [x] Record the exact radius and border values used in the Rounded Corners settings, so the guide can quote them instead of examples.
+- [x] Added `Super+D` (Rofi) and `Super+X` (Catppuccin power menu) to the guide and installer.
+- [x] Wrote `scripts/install.sh` to apply the whole setup automatically.
+- [ ] Validate `scripts/install.sh` end-to-end in a throwaway user/VM (`--dry-run` first).
 
 ## 5. Exact commands used for the live setup
 
@@ -186,3 +190,5 @@ killall xbindkeys && xbindkeys
 | 2026-12-03 | Added the Rounded Corners extension (four rounded corners, violet focus border). |
 | 2026-12-03 | Updated `Ciri.md` with sections 8 and 9 and new troubleshooting/limitation entries. |
 | 2026-12-03 | Logout/login validation passed: Clipman autostart + history persistence, `sem-titlebar` autostart, all keyboard/mouse shortcuts confirmed, Rounded Corners values recorded. |
+| 2026-12-04 | Added `Super+D` (Rofi) and the Catppuccin Mocha power menu (`Super+X`), with the installer updated. |
+| 2026-12-05 | Hardened `scripts/install.sh`: X11 detection no longer mistakes an empty `XDG_SESSION_TYPE` for Wayland; automatic backups (`~/.local/state/ciri/backup`); `--dry-run`; fixed Orchis install flags; Clipman autostart entry; single semantic source for `sem-titlebar`; no duplicate `Super+X` grab. |

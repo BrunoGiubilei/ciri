@@ -14,6 +14,7 @@ A small rice for Linux Mint (Cinnamon, X11) that brings the niri-style mouse wor
 | `Super` + right click + drag | Resize a window |
 | `Super` + `Q` | Close the focused window |
 | `Super` + `V` | Open clipboard history |
+| `Super` + `D` | Open the Rofi application launcher |
 | `Super` + `X` | Open Catppuccin Mocha Power Menu (Poweroff, Reboot, Lock, Suspend, Logout) |
 
 Workspace switching wraps around: scrolling down on the last workspace goes to the first, and scrolling up on the first goes to the last. Any number of workspaces works.
@@ -27,15 +28,50 @@ Workspace switching wraps around: scrolling down on the last workspace goes to t
 echo $XDG_SESSION_TYPE   # must print: x11
 ```
 
-- `xbindkeys`, `xdotool`, and `xfce4-clipman`
+- `xbindkeys`, `xdotool`, `xfce4-clipman`, `rofi`, and `python3-pyqt6` (power menu)
 
 ```bash
-sudo apt install xbindkeys xdotool xfce4-clipman
+sudo apt install xbindkeys xdotool xfce4-clipman rofi python3-pyqt6
 ```
 
 `xfce4-clipman` is only needed for the `Super+V` clipboard history. It is XFCE software, but it runs standalone on Cinnamon and pulls only a few XFCE libraries.
 
+`python3-pyqt6` is only needed for the `Super+X` power menu. Skip it (and that shortcut) if you do not want the menu.
+
 The optional look (sections 8 and 9) also uses `xprop` (package `x11-utils`) and `flock` (`util-linux`), both installed by default on Mint.
+
+## Automated install
+
+`scripts/install.sh` applies the whole guide automatically. It is idempotent: it checks each item and only changes what is out of date. Required packages are installed with `apt`, and before touching a file or a `gsettings` key it saves a backup under `~/.local/state/ciri/backup`.
+
+```bash
+# preview everything that would change, without touching the system
+./scripts/install.sh --dry-run
+
+# interactive install
+./scripts/install.sh
+
+# unattended install
+./scripts/install.sh --yes
+```
+
+It must run as your desktop user inside the Cinnamon (X11) session. Running it through `sudo -u otheruser` strips `DISPLAY`, `XAUTHORITY`, `XDG_SESSION_TYPE` and `DBUS_SESSION_BUS_ADDRESS`; if you need that (for example to test in a throwaway account), pass them explicitly:
+
+```bash
+sudo -u ciritester env \
+  HOME=/home/ciritester \
+  DISPLAY=:0 \
+  XAUTHORITY=/home/ciritester/.Xauthority \
+  XDG_RUNTIME_DIR=/run/user/1001 \
+  DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1001/bus \
+  XDG_SESSION_TYPE=x11 \
+  XDG_CURRENT_DESKTOP=X-Cinnamon \
+  DESKTOP_SESSION=cinnamon \
+  bash -c 'cd ~/ciri && ./scripts/install.sh --yes'
+```
+
+The manual sections below mirror what the installer does, in case you prefer to apply everything by hand or want to understand each step.
+
 
 ## Setup
 
@@ -49,12 +85,12 @@ Right-click the menu icon → **Configure** → **General** → **Keyboard short
 
 ### 2. Create the window-moving script
 
-Save as `~/.local/bin/mover-janela-area.sh`:
+Save as `~/.local/bin/move-window-workspace.sh`:
 
 ```bash
 #!/bin/bash
-# Usage: mover-janela-area.sh 1   (next workspace)
-#        mover-janela-area.sh -1  (previous workspace)
+# Usage: move-window-workspace.sh 1   (next workspace)
+#        move-window-workspace.sh -1  (previous workspace)
 step="$1"
 w=$(xdotool getactivewindow)
 cur=$(xdotool get_desktop)
@@ -72,7 +108,7 @@ Make it executable:
 
 ```bash
 mkdir -p ~/.local/bin
-chmod +x ~/.local/bin/mover-janela-area.sh
+chmod +x ~/.local/bin/move-window-workspace.sh
 ```
 
 The two `sleep 0.05` calls matter. Without them the window manager sometimes moves the window but leaves focus on the old workspace (a timing race). See [Troubleshooting](#troubleshooting).
@@ -90,14 +126,14 @@ Create `~/.xbindkeysrc`:
   Mod4 + b:4
 
 # Ctrl + Super + scroll: carry the focused window along
-"$HOME/.local/bin/mover-janela-area.sh 1"
+"$HOME/.local/bin/move-window-workspace.sh 1"
   Control + Mod4 + b:5
 
-"$HOME/.local/bin/mover-janela-area.sh -1"
+"$HOME/.local/bin/move-window-workspace.sh -1"
   Control + Mod4 + b:4
 ```
 
-`Mod4` is Super, `b:5` is scroll down, `b:4` is scroll up. If `$HOME` is not expanded, use the full path (for example `/home/youruser/.local/bin/mover-janela-area.sh 1`).
+`Mod4` is Super, `b:5` is scroll down, `b:4` is scroll up. If `$HOME` is not expanded, use the full path (for example `/home/youruser/.local/bin/move-window-workspace.sh 1`).
 
 Start it:
 
@@ -164,7 +200,7 @@ gsettings set org.cinnamon.desktop.keybindings.wm close "['<Alt>F4']"
 
 `Super+Q` closes the focused window. When the desktop itself is focused, nothing happens. Like any window-manager shortcut, it takes precedence over application shortcuts that use the same keys.
 
-### 7. Clipboard history with Super + V
+### 7. Clipboard history with Super + V and Application Launcher with Super + D
 
 Cinnamon does not ship a clipboard history. This guide uses Xfce's Clipman because it is small, available in the Mint repositories, and its history window can search and paste directly into the previous window.
 
@@ -196,12 +232,16 @@ xfconf-query -c xfce4-panel -p /plugins/clipman/settings/max-texts-in-history -s
 
 If a property does not exist yet, add `-n -t uint` before `-s` (for example, `... -n -t uint -s 100`).
 
-Bind the history window in `~/.xbindkeysrc`:
+Bind the history window and rofi in `~/.xbindkeysrc`:
 
 ```
 # Super + V: open clipboard history
 "xfce4-clipman-history"
   Mod4 + v
+
+# Super + D: open rofi application launcher
+"rofi -show drun"
+  Mod4 + d
 ```
 
 Reload xbindkeys:
@@ -209,6 +249,8 @@ Reload xbindkeys:
 ```bash
 killall xbindkeys && xbindkeys
 ```
+
+`rofi -show drun` opens the application launcher. For a window switcher, bind `rofi -show window` instead.
 
 Usage: copy a few things, press `Super+V`, type to filter the list, and press `Enter` to paste. Hold `Ctrl` and press `Enter` to copy without pasting. `Escape` closes the window.
 
@@ -254,7 +296,7 @@ HINT_OFF='0x2, 0x0, 0x2, 0x0, 0x0'   # no decoration
 HINT_ON='0x2, 0x0, 0x1, 0x0, 0x0'    # with decoration
 
 # Window classes (WM_CLASS) that keep their title bar. Example: ( "Pavucontrol" )
-EXCLUDE_CLASSES=( )
+EXCLUDE_CLASSES=( "zen" )
 
 BIN_DIR="$HOME/.local/bin"
 BIN_PATH="$BIN_DIR/sem-titlebar"
@@ -386,6 +428,25 @@ Notes:
 - The author warns about some visual side effects on Cinnamon versions before 6.8.
 - The "Match the window's own border" option tries to imitate the window's natural border; turn it off if something looks odd.
 - Apps that already draw their own rounded corners can end up with doubled corners. Check the extension's settings for a per-app option.
+
+### 10. Catppuccin Mocha power menu (optional)
+
+A small PyQt6 window with power actions, opened with `Super+X`: Poweroff, Reboot, Lock, Suspend, and Logout. Install the dependency and the script:
+
+```bash
+sudo apt install python3-pyqt6
+install -m 755 scripts/cinnamon-powermenu.py ~/.local/bin/cinnamon-powermenu
+```
+
+Bind it through Cinnamon's own custom shortcuts (System Settings → Keyboard → Shortcuts → Custom Shortcuts → Add):
+
+- **Name**: `Catppuccin Power Menu`
+- **Command**: `~/.local/bin/cinnamon-powermenu`
+- **Keyboard shortcut**: `Super+X`
+
+Do not also add it to `~/.xbindkeysrc`: two handlers for the same key fight over the X grab and can open two menus. `Escape` closes the menu, and each action calls the standard Cinnamon/logind command (`systemctl poweroff`, `systemctl reboot`, `cinnamon-screensaver-command -l`, `systemctl suspend`, `cinnamon-session-quit --logout`).
+
+`scripts/install.sh` installs both the script and the Cinnamon shortcut for you.
 
 ## Troubleshooting
 
