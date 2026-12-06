@@ -192,3 +192,4 @@ killall xbindkeys && xbindkeys
 | 2026-12-03 | Logout/login validation passed: Clipman autostart + history persistence, `sem-titlebar` autostart, all keyboard/mouse shortcuts confirmed, Rounded Corners values recorded. |
 | 2026-12-04 | Added `Super+D` (Rofi) and the Catppuccin Mocha power menu (`Super+X`), with the installer updated. |
 | 2026-12-05 | Hardened `scripts/install.sh`: X11 detection no longer mistakes an empty `XDG_SESSION_TYPE` for Wayland; automatic backups (`~/.local/state/ciri/backup`); `--dry-run`; fixed Orchis install flags; Clipman autostart entry; single semantic source for `sem-titlebar`; no duplicate `Super+X` grab. |
+| 2026-12-05 | Documented where Cinnamon stores the panel/applet configuration and how to export and restore it (`dconf` + `~/.config/cinnamon/spices`) in `README.md`. |

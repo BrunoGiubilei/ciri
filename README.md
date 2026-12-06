@@ -448,6 +448,62 @@ Do not also add it to `~/.xbindkeysrc`: two handlers for the same key fight over
 
 `scripts/install.sh` installs both the script and the Cinnamon shortcut for you.
 
+## Backup and restore the panel
+
+Cinnamon has no "export panel" button. The layout lives in the dconf database, and every applet keeps its own settings in a JSON file:
+
+| What | Where |
+|---|---|
+| Panel layout: position, height, auto-hide, icon sizes, and which applets sit in which zone | dconf schema `org.cinnamon`, path `/org/cinnamon/` (binary database at `~/.config/dconf/user`) |
+| Settings of each applet (menu, calendar, weather, notes, ...) | `~/.config/cinnamon/spices/<applet-uuid>/<instance>.json` |
+| Third-party applets, desklets and extensions (the code) | `~/.local/share/cinnamon/{applets,desklets,extensions}/` |
+| Theme, icon and cursor files | `~/.themes`, `~/.icons`, `~/.local/share/{themes,icons}` |
+| Legacy path (Cinnamon < 5.x) | `~/.cinnamon/configs/` (empty on current releases) |
+
+The keys that define the panel itself are `panels-enabled`, `panels-height`, `panels-autohide`, `panel-zone-icon-sizes`, `panel-zone-symbolic-icon-sizes`, `panel-zone-text-sizes`, `enabled-applets`, `next-applet-id`, `panel-launchers`, `panels-show-delay`, `panels-hide-delay` and `no-adjacent-panel-barriers`.
+
+### Export
+
+Full backup: the panel plus every Cinnamon preference (theme, shortcuts, wallpaper, hot corners):
+
+```bash
+mkdir -p ~/.local/state/ciri/backup
+dconf dump /org/cinnamon/ > ~/.local/state/ciri/backup/cinnamon.dconf
+cp -a ~/.config/cinnamon/spices ~/.local/state/ciri/backup/
+```
+
+Only the panel layout:
+
+```bash
+mkdir -p ~/.local/state/ciri/backup
+dconf dump /org/cinnamon/ \
+  | grep -E '^(panels-|panel-|enabled-applets|next-applet-id)' \
+  > ~/.local/state/ciri/backup/panel.dconf
+```
+
+To carry third-party applets and extensions as well, add:
+
+```bash
+cp -a ~/.local/share/cinnamon ~/.local/state/ciri/backup/
+```
+
+### Restore
+
+```bash
+dconf load /org/cinnamon/ < ~/.local/state/ciri/backup/cinnamon.dconf
+cp -a ~/.local/state/ciri/backup/spices/. ~/.config/cinnamon/spices/
+```
+
+Then restart Cinnamon: `Alt+F2`, type `r`, Enter.
+
+### Notes
+
+- Install the applets before restoring. `enabled-applets` references each applet's UUID and instance id; an applet that is not installed shows Cinnamon's "problem loading applet" placeholder on the panel.
+- `dconf dump /org/cinnamon/` also captures the theme, shortcuts, wallpaper and hot corners, so restoring it overwrites those preferences. Use the filtered `panel.dconf` dump to move only the panel.
+- Keep `enabled-applets` and `next-applet-id` together. Restoring one without the other can make Cinnamon reuse applet ids and duplicate entries on the panel.
+- To watch the keys change while you edit the panel by hand: `dconf watch /org/cinnamon/`.
+- The installer's automatic backups (see [Automated install](#automated-install)) are meant for undoing a single run; this section is for moving the panel to another machine or rebuilding it after a reinstall.
+
 ## Troubleshooting
 
 **Nothing happens when I scroll.**
